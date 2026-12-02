@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -13,9 +13,21 @@ class IncomingRoutesResponse(BaseModel):
 
 
 class IncomingRoute(BaseModel):
-    eta: int
+    eta: int = Field(description='Minutes until arrival; 0 when the expected arrival time has already passed.')
     plate_number: str
     route: Route
+    dated_vehicle_journey_ref: str | None = Field(
+        None, description='SIRI DatedVehicleJourneyRef: numeric part of the trip id, i.e. TripId in the GTFS TripIdToDate.txt.'
+    )
+    data_frame_ref: date | None = Field(
+        None, description='SIRI DataFrameRef: the service date of that trip.'
+    )
+    aimed_arrival_time: datetime | None = Field(
+        None, description='SIRI AimedArrivalTime: scheduled arrival at this stop. Often absent once the trip has started.'
+    )
+    expected_arrival_time: datetime | None = Field(
+        None, description='SIRI ExpectedArrivalTime: predicted arrival at this stop.'
+    )
 
 
 class VehicleLocationResponse(BaseModel):

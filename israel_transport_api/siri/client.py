@@ -1,5 +1,6 @@
 import logging
-from datetime import datetime as dt
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from pydantic import TypeAdapter
 from httpx import ReadTimeout, ConnectError
@@ -13,7 +14,19 @@ from israel_transport_api.siri.models import IncomingRoute, IncomingRoutesRespon
 from israel_transport_api.siri.siri_models import MonitoredStopVisit, VehicleLocation
 
 RETRY_COUNT = 3
+ISRAEL_TZ = ZoneInfo('Asia/Jerusalem')
 logger = logging.getLogger('siri_client')
+
+
+def _eta_minutes(arrival: datetime, now: datetime) -> int:
+    """Whole minutes from `now` until `arrival`, never negative. SIRI sends offset-aware
+    times; a naive one is taken as Israel local time rather than the server's clock.
+    Both sides go to UTC first: aware datetimes sharing one tzinfo subtract as wall-clock
+    times, which miscounts across a DST switch."""
+    if arrival.tzinfo is None:
+        arrival = arrival.replace(tzinfo=ISRAEL_TZ)
+    delta = arrival.astimezone(timezone.utc) - now.astimezone(timezone.utc)
+    return max(0, int(delta.total_seconds() // 60))
 
 
 async def _make_request(stop_code: int, monitoring_interval: int, retry_count: int = 0) -> list[MonitoredStopVisit]:
@@ -61,16 +74,25 @@ async def get_incoming_routes(
 
     siri_data = await _make_request(stop_info.code, monitoring_interval)
 
+    now = datetime.now(ISRAEL_TZ)
     incoming_routes: list[IncomingRoute] = []
     for stop_visit in siri_data:
-        arrival_time = stop_visit.monitored_vehicle_journey.monitored_call.expected_arrival_time.replace(tzinfo=None)
-        eta = (arrival_time - dt.now()).seconds // 60
-        route = await routes_repository.find_route_by_id(int(stop_visit.monitored_vehicle_journey.line_ref), conn)
+        journey = stop_visit.monitored_vehicle_journey
+        call = journey.monitored_call
+        arrival_time = call.expected_arrival_time or call.aimed_arrival_time
+        if arrival_time is None:
+            logger.warning('Stop visit %s has no arrival time, skipping', stop_visit.item_identifier)
+            continue
+        route = await routes_repository.find_route_by_id(int(journey.line_ref), conn)
         incoming_routes.append(
             IncomingRoute(
-                eta=eta,
+                eta=_eta_minutes(arrival_time, now),
                 route=route,
-                plate_number=stop_visit.monitored_vehicle_journey.vehicle_ref
+                plate_number=journey.vehicle_ref,
+                dated_vehicle_journey_ref=journey.framed_vehicle_journey_ref.dated_vehicle_journey_ref,
+                data_frame_ref=journey.framed_vehicle_journey_ref.data_frame_ref,
+                aimed_arrival_time=call.aimed_arrival_time,
+                expected_arrival_time=call.expected_arrival_time,
             )
         )
 
