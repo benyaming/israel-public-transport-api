@@ -89,6 +89,10 @@ async def get_incoming_routes(
                 eta=_eta_minutes(arrival_time, now),
                 route=route,
                 plate_number=journey.vehicle_ref,
+                dated_vehicle_journey_ref=journey.framed_vehicle_journey_ref.dated_vehicle_journey_ref,
+                data_frame_ref=journey.framed_vehicle_journey_ref.data_frame_ref,
+                aimed_arrival_time=call.aimed_arrival_time,
+                expected_arrival_time=call.expected_arrival_time,
             )
         )
 
