@@ -13,7 +13,7 @@ class IncomingRoutesResponse(BaseModel):
 
 
 class IncomingRoute(BaseModel):
-    eta: int
+    eta: int = Field(description='Minutes until arrival; 0 when the expected arrival time has already passed.')
     plate_number: str
     route: Route
 
