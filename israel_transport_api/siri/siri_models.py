@@ -32,17 +32,20 @@ class MonitoredVehicleJourney(BaseModelPascal):
     operator_ref: str  # GTFS ref to operator.
     destination_ref: str  # GTFS ref to destination.
     vehicle_ref: str  # Vehicle's license plate number
-    framed_vehicle_journey_ref: FramedVehicleJourneyRef  # class for GTFS ref trip_id.
+    framed_vehicle_journey_ref: FramedVehicleJourneyRef  # SIRI's own trip reference; not guaranteed to equal the GTFS trip_id.
+    origin_aimed_departure_time: datetime | None = None  # Scheduled departure of the trip from its first stop.
     vehicle_location: VehicleLocation | None = None  # class for vehicle current location.
     monitored_call: MonitoredCall  # class for vehicle's predicted arrival time.
 
 
 class FramedVehicleJourneyRef(BaseModelPascal):
     """
-    Describes GTFS's trip_id
+    SIRI's reference to the trip. DatedVehicleJourneyRef need not equal the GTFS trip_id
+    (or TripId). LineRef and OriginAimedDepartureTime can help identify candidate GTFS trips;
+    a unique match is not guaranteed.
     """
-    data_frame_ref: date  # date of GTFS data frame.
-    dated_vehicle_journey_ref: str  # ref to route_short_name at the GTFS.
+    data_frame_ref: date  # Service date of the trip.
+    dated_vehicle_journey_ref: str  # SIRI trip id.
 
 
 class VehicleLocation(BaseModelPascal):

@@ -17,10 +17,17 @@ class IncomingRoute(BaseModel):
     plate_number: str
     route: Route
     dated_vehicle_journey_ref: str | None = Field(
-        None, description='SIRI DatedVehicleJourneyRef: numeric part of the trip id, i.e. TripId in the GTFS TripIdToDate.txt.'
+        None, description=(
+            'SIRI DatedVehicleJourneyRef: the trip id in the SIRI feed. It need not equal the GTFS trip_id '
+            '(or TripId). Route id and origin_aimed_departure_time can help identify candidate GTFS trips; '
+            'a unique match is not guaranteed.'
+        )
     )
     data_frame_ref: date | None = Field(
         None, description='SIRI DataFrameRef: the service date of that trip.'
+    )
+    origin_aimed_departure_time: datetime | None = Field(
+        None, description='SIRI OriginAimedDepartureTime: scheduled departure of this trip from its first stop.'
     )
     aimed_arrival_time: datetime | None = Field(
         None, description='SIRI AimedArrivalTime: scheduled arrival at this stop. Often absent once the trip has started.'
