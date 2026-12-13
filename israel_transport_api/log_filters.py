@@ -14,7 +14,9 @@ def _is_key_name(raw_name: str) -> bool:
     # Only the literal `api_key` authenticates, but a request spelling it any other way
     # (`api%5Fkey`, `API_KEY`, `'api_key'`, `apiKey`) still carries a valid key and gets
     # logged on its 401. Mask every spelling; over-masking a log line costs nothing.
-    return 'apikey' in _LETTERS.sub('', unquote_plus(raw_name).lower())
+    # A bare `Key` is the upstream SIRI credential, which httpx logs in its request line.
+    letters = _LETTERS.sub('', unquote_plus(raw_name).lower())
+    return 'apikey' in letters or letters == 'key'
 
 
 def _redact(match: re.Match) -> str:
@@ -23,13 +25,24 @@ def _redact(match: re.Match) -> str:
 
 
 def _scrub(value):
-    if not isinstance(value, str) or '=' not in value:
+    if isinstance(value, str):
+        return _PARAM.sub(_redact, value) if '=' in value else value
+    if value is None or isinstance(value, (int, float)):
         return value
-    return _PARAM.sub(_redact, value)
+    # httpx logs its request URL as an httpx.URL, not a str. Swap such an arg for its
+    # scrubbed text only when that text actually held a key, so other args keep their type.
+    try:
+        text = str(value)
+    except Exception:
+        return value
+    if '=' not in text:
+        return value
+    scrubbed = _PARAM.sub(_redact, text)
+    return scrubbed if scrubbed != text else value
 
 
 class RedactApiKey(logging.Filter):
-    """Mask the value of any ``api_key``-like query param in log messages and their args."""
+    """Mask the value of any ``api_key``-like or bare ``Key`` query param in log messages and their args."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = _scrub(record.msg)

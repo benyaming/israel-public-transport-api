@@ -38,6 +38,9 @@
     "uvicorn.error": {
       "level": "INFO"
     },
+    "httpx": {
+      "level": "WARNING"
+    },
     "uvicorn.access": {
       "handlers": [
         "access"
