@@ -3,6 +3,7 @@ import logging
 import logging.config
 from pathlib import Path
 
+import httpx
 import pytest
 
 from israel_transport_api.log_filters import RedactApiKey
@@ -69,3 +70,42 @@ def test_logger_config_loads_through_dictconfig():
     assert any(isinstance(f, RedactApiKey) for f in logging.getLogger().handlers[0].filters)
     access = logging.getLogger('uvicorn.access').handlers[0]
     assert any(isinstance(f, RedactApiKey) for f in access.filters)
+    # httpx logs every request line, upstream SIRI `Key=` included, at INFO.
+    assert logging.getLogger('httpx').getEffectiveLevel() == logging.WARNING
+    assert not logging.getLogger('httpx').isEnabledFor(logging.INFO)
+
+
+@pytest.mark.parametrize('query, masked', [
+    ('Key=BG123&MonitoringRef=2', 'Key=[REDACTED]&MonitoringRef=2'),
+    ('MonitoringRef=2&KEY=BG123', 'MonitoringRef=2&KEY=[REDACTED]'),
+    ('key=BG123', 'key=[REDACTED]'),
+])
+def test_siri_key_param_is_redacted(query, masked):
+    r = make('%s', (f'http://siri.test/json?{query}',))
+    RedactApiKey().filter(r)
+    assert r.getMessage() == f'http://siri.test/json?{masked}'
+
+
+@pytest.mark.parametrize('query', ['monkey=1', 'keyword=x', 'keys=1&MonitoringRef=2', 'PreviewInterval=PT30M'])
+def test_key_lookalikes_untouched(query):
+    r = make('%s', (f'/x?{query}',))
+    RedactApiKey().filter(r)
+    assert r.getMessage() == f'/x?{query}'
+
+
+def test_httpx_request_line_with_url_object_is_redacted():
+    # The exact call shape of httpx's own INFO line: the URL is an httpx.URL, not a str.
+    url = httpx.URL('http://siri.test/json', params={'Key': 'BG123', 'MonitoringRef': 2})
+    r = logging.LogRecord('httpx', logging.INFO, __file__, 1, 'HTTP Request: %s %s "%s %d %s"',
+                          ('GET', url, 'HTTP/1.1', 200, 'OK'), None)
+    RedactApiKey().filter(r)
+    out = r.getMessage()
+    assert 'BG123' not in out
+    assert out == 'HTTP Request: GET http://siri.test/json?Key=[REDACTED]&MonitoringRef=2 "HTTP/1.1 200 OK"'
+
+
+def test_non_str_args_without_a_key_keep_their_type():
+    url = httpx.URL('http://siri.test/json', params={'MonitoringRef': 2})
+    r = make('%s %r %d', (url, url, 7))
+    RedactApiKey().filter(r)
+    assert r.args[0] is url and r.args[1] is url and r.args[2] == 7
