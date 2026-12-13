@@ -53,9 +53,6 @@ class PgKeyStore:
         return row[0] if row else None
 
     async def is_active(self, key_id: int) -> bool:
-        if key_id == ANONYMOUS_KEY_ID:
-            from israel_transport_api.config import env
-            return env.ALLOW_ANONYMOUS
         async with self.auth_pool.connection() as conn:
             cur = await conn.execute(sql.IS_ACTIVE, (key_id,))
             return await cur.fetchone() is not None
@@ -74,6 +71,23 @@ USAGE_WRITE_TIMEOUT = 2
 # Strong refs: the loop keeps only weak references to tasks, and these must survive
 # the request (or WebSocket) that scheduled them.
 _pending_writes: set[asyncio.Task] = set()
+
+# The usage pool has 2 connections and each write times out after 2 s, so tasks queue only
+# while the DB is stalled; past these counts the counts are being lost anyway and unbounded
+# tasks would just grow memory. Anonymous writes stop at half so keyed traffic keeps its counts.
+MAX_PENDING_WRITES = 1000
+ANONYMOUS_PENDING_WRITES = 500
+
+_dropped_keyed = 0
+_dropped_anonymous = 0
+
+
+def take_dropped_writes() -> tuple[int, int]:
+    """Return (keyed, anonymous) usage writes dropped by the cap since the last call, and reset."""
+    global _dropped_keyed, _dropped_anonymous
+    result = (_dropped_keyed, _dropped_anonymous)
+    _dropped_keyed = _dropped_anonymous = 0
+    return result
 
 
 async def _write(store: KeyStore, args: tuple) -> None:
@@ -98,6 +112,14 @@ def safe_record_usage(
     """
     key_id = state.get('api_key_id')
     if key_id is None:
+        return
+    global _dropped_keyed, _dropped_anonymous
+    anonymous = key_id == ANONYMOUS_KEY_ID
+    if len(_pending_writes) >= MAX_PENDING_WRITES or (anonymous and len(_pending_writes) >= ANONYMOUS_PENDING_WRITES):
+        if anonymous:
+            _dropped_anonymous += 1
+        else:
+            _dropped_keyed += 1
         return
     args = (key_id, channel, endpoint, state.get('client', 'unknown'), state.get('auth_via', 'anonymous'), error)
     task = asyncio.get_running_loop().create_task(_write(store, args))

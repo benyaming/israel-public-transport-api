@@ -4,11 +4,13 @@ Israel public transport API — stops, routes and real-time (SIRI) arrivals.
 
 ## Authentication
 
-Every REST, MCP and WebSocket request needs an API key (the Swagger page at `/` and
-`/openapi.json` are public). To get a key, ask the maintainer. Send it as
+By default every REST, MCP and WebSocket request needs an API key (the Swagger page at `/`
+and `/openapi.json` are public; see `ANONYMOUS_RATE_LIMIT` below for keyless access). To get
+a key, ask the maintainer. Send it as
 `Authorization: Bearer <KEY>` (or `X-API-Key: <KEY>`); clients that cannot set headers
 (browser WebSockets, the ChatGPT connector) may use `?api_key=<KEY>` instead. Keys are
-stored hashed. A REST/MCP request with a missing, invalid or revoked key gets `401`. A WebSocket
+stored hashed. A REST/MCP request with an invalid or revoked key gets `401`, and so does one
+with no key unless keyless access is on. A WebSocket
 with a missing or invalid key is refused before the handshake completes (clients see an HTTP 403
 handshake failure, not a close code); a key revoked while a WebSocket is open closes it with code `1008`.
 
@@ -16,8 +18,24 @@ handshake failure, not a close code); a key revoked while a WebSocket is open cl
 curl -H "Authorization: Bearer <KEY>" https://api.ginzburg.io/il_transport/stop/by_code/5200
 ```
 
-Set `ALLOW_ANONYMOUS=true` to temporarily also serve requests that send no credential
-at all (counted as `(anonymous)`; invalid keys are still rejected). Default is `false`.
+Set `ANONYMOUS_RATE_LIMIT=N` to also serve REST and MCP requests that send no credential at
+all, up to N per rolling minute per client IP; above that they get `429` with `Retry-After`.
+`0` (the default) means a key is required. Every keyless request to a protected HTTP path
+counts, including 404s and MCP protocol messages (the public docs paths don't): a fresh MCP session spends about 4 requests (initialize, initialized,
+tools/list, the call) on its first tool call. Clients behind one shared IP share the budget.
+The vehicle-tracking WebSocket always needs a key, invalid keys are still `401`, and keyed
+requests are never limited.
+
+Rate-limited (`429`) requests are not in `keys stats`; a WARNING line once a minute
+summarizes them (by channel and number of clients). Admitted anonymous calls stay in `keys stats anonymous`.
+
+The limit keys on the client IP. Behind nginx set `FORWARDED_ALLOW_IPS` to nginx's address
+(or docker network), comma-separated IPs/CIDRs (default `127.0.0.1`), and make nginx send
+`proxy_set_header X-Forwarded-For $remote_addr;`; otherwise every anonymous client shares
+nginx's IP and one budget.
+
+Upgrading: remove any `ALLOW_ANONYMOUS` line from the `.env` file first, since
+pydantic-settings refuses unknown keys there.
 
 ### Managing keys
 

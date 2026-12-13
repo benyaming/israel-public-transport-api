@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 
 from israel_transport_api.auth.client import normalize_client
 from israel_transport_api.auth.paths import route_path
+from israel_transport_api.auth.ratelimit import SlidingWindowLimiter, anonymous_limiter
 from israel_transport_api.auth.store import ANONYMOUS_KEY_ID, KeyStore, safe_record_usage
 from israel_transport_api.config import env
 
@@ -61,9 +62,10 @@ def _user_agent(scope) -> str | None:
 class ApiKeyAuthMiddleware:
     """Pure-ASGI API key enforcement and usage counting (no BaseHTTPMiddleware: /mcp streams)."""
 
-    def __init__(self, app, store_getter: Callable[[], KeyStore]):
+    def __init__(self, app, store_getter: Callable[[], KeyStore], limiter: SlidingWindowLimiter | None = None):
         self.app = app
         self.store_getter = store_getter
+        self.limiter = limiter or anonymous_limiter
 
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
@@ -75,9 +77,20 @@ class ApiKeyAuthMiddleware:
             store = self.store_getter()
             cred = extract_credential(scope)
             if cred is None:
-                # Only a request with no credential-like input at all may be anonymous.
-                key_id = ANONYMOUS_KEY_ID if env.ALLOW_ANONYMOUS else None
+                # Only an HTTP request with no credential-like input at all may be anonymous,
+                # and only within the per-IP rate limit.
                 auth_via = 'anonymous'
+                key_id = None
+                limit = env.ANONYMOUS_RATE_LIMIT
+                if scope['type'] == 'http' and limit > 0:
+                    ip = scope['client'][0] if scope.get('client') else 'unknown'
+                    retry = self.limiter.hit(ip, limit)
+                    if retry is not None:
+                        path = route_path(scope)
+                        channel = 'mcp' if path == '/mcp' or path.startswith('/mcp/') else 'rest'
+                        self.limiter.note_rejection(channel, ip)
+                        return await self._rate_limited(send, limit, retry)
+                    key_id = ANONYMOUS_KEY_ID
             else:
                 key_id = await store.authenticate(cred[0]) if cred[0] else None
                 auth_via = cred[1]
@@ -137,6 +150,25 @@ class ApiKeyAuthMiddleware:
         await send({
             'type': 'http.response.start',
             'status': status,
-            'headers': [(b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()), *extra],
+            'headers': [
+                (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()),
+                (b'cache-control', b'private, no-store'), *extra,
+            ],
+        })
+        await send({'type': 'http.response.body', 'body': body})
+
+    @staticmethod
+    async def _rate_limited(send, limit: int, retry_after: int):
+        body = json.dumps({
+            'detail': f'Rate limit exceeded: {limit} requests per minute without an API key. '
+                      f'Send an API key for more.'
+        }).encode()
+        await send({
+            'type': 'http.response.start',
+            'status': 429,
+            'headers': [
+                (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()),
+                (b'retry-after', str(retry_after).encode()), (b'cache-control', b'private, no-store'),
+            ],
         })
         await send({'type': 'http.response.body', 'body': body})
