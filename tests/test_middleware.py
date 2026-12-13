@@ -285,9 +285,26 @@ def test_mcp_and_404_consume_budget_and_are_attributed(monkeypatch):
     assert client.get('/mcp').status_code == 200
     assert client.get('/nope').status_code == 404
     assert client.get('/mcp').status_code == 429
+    assert client.get('/mcp').status_code == 429
     assert client.get('/nope').status_code == 429
     counts, clients = anonymous_limiter.take_summary()
-    assert dict(counts) == {'mcp': 1, 'rest': 1} and clients == 1
+    assert dict(counts) == {'mcp': 2, 'rest': 1} and clients == 1
+
+
+def test_mcp_attribution_under_root_path(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    client = TestClient(make_app(_store(), root_path='/il'))
+    assert client.get('/il/mcp').status_code == 200
+    assert client.get('/il/mcp').status_code == 429
+    assert dict(anonymous_limiter.take_summary()[0]) == {'mcp': 1}
+
+
+def test_ipv6_clients_share_a_budget_per_64(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    app = make_app(_store())
+    assert TestClient(app, client=('2001:db8:1:2::1', 1)).get('/stop/by_code/1').status_code == 200
+    assert TestClient(app, client=('2001:db8:1:2::99', 1)).get('/stop/by_code/1').status_code == 429
+    assert TestClient(app, client=('2001:db8:1:3::1', 1)).get('/stop/by_code/1').status_code == 200
 
 
 def test_client_ips_have_independent_budgets(monkeypatch):

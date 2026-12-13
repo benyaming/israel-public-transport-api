@@ -19,7 +19,9 @@ curl -H "Authorization: Bearer <KEY>" https://api.ginzburg.io/il_transport/stop/
 ```
 
 Set `ANONYMOUS_RATE_LIMIT=N` to also serve REST and MCP requests that send no credential at
-all, up to N per rolling minute per client IP; above that they get `429` with `Retry-After`.
+all, up to N per rolling minute per client IP (an IPv6 client by its /64); above that they get
+`429` with `Retry-After`. Once 10,000 keyless clients are within the window, a new one gets `429`
+on its first request until idle ones age out.
 `0` (the default) means a key is required. Every keyless request to a protected HTTP path
 counts, including 404s and MCP protocol messages (the public docs paths don't): a fresh MCP session spends about 4 requests (initialize, initialized,
 tools/list, the call) on its first tool call. Clients behind one shared IP share the budget.
@@ -27,7 +29,8 @@ The vehicle-tracking WebSocket always needs a key, invalid keys are still `401`,
 requests are never limited.
 
 Rate-limited (`429`) requests are not in `keys stats`; a WARNING line once a minute
-summarizes them (by channel and number of clients). Admitted anonymous calls stay in `keys stats anonymous`.
+summarizes them (by channel and number of clients). If the usage DB stalls, a separate
+WARNING line counts the usage writes dropped. Admitted anonymous calls stay in `keys stats anonymous`.
 
 The limit keys on the client IP. Behind nginx set `FORWARDED_ALLOW_IPS` to nginx's address
 (or docker network), comma-separated IPs/CIDRs (default `127.0.0.1`), and make nginx send

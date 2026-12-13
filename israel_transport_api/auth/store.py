@@ -90,6 +90,19 @@ def take_dropped_writes() -> tuple[int, int]:
     return result
 
 
+async def log_dropped_writes() -> None:
+    """Once a minute: one WARNING if the pending-write cap dropped usage counts.
+
+    A coroutine so AsyncIOScheduler runs it on the event loop, next to the writers.
+    """
+    keyed, anonymous = take_dropped_writes()
+    if keyed or anonymous:
+        logger.warning(
+            'Usage writes dropped in the last minute (usage DB stalled?): keyed %d, anonymous %d',
+            keyed, anonymous,
+        )
+
+
 async def _write(store: KeyStore, args: tuple) -> None:
     try:
         async with asyncio.timeout(USAGE_WRITE_TIMEOUT):  # covers pool checkout too

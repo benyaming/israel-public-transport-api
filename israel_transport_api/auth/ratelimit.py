@@ -1,14 +1,33 @@
 import collections
+import ipaddress
 import logging
 import math
 import time
 from typing import Callable
 
-from israel_transport_api.auth import store as store_mod
-
 logger = logging.getLogger('auth')
 
 WINDOW_SECONDS = 60
+
+_IPV6_SUBNET_MASK = ~((1 << 64) - 1)
+
+
+def client_key(ip: str) -> str:
+    """The budget key for a client address: IPv4 as is, IPv6 by its /64.
+
+    A /64 is one subscriber's prefix, and every address inside it is the client's to use:
+    keying on the full address would let one host rotate addresses for unlimited budgets
+    (and fill the client table). IPv4-mapped IPv6 counts as the IPv4 address.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((int(addr) & _IPV6_SUBNET_MASK, 64)))
+    return str(addr)
 
 # Each tracked client holds at most N monotonic floats (N is a few dozen), so 10k clients
 # is a few MB; far above the distinct anonymous IPs this service sees in a minute. When
@@ -79,19 +98,17 @@ anonymous_limiter = SlidingWindowLimiter()
 
 
 async def log_minute_summary() -> None:
-    """Once a minute: free idle clients and log one WARNING if anything was refused or dropped.
+    """Once a minute: free idle clients and log one WARNING if anything was refused.
 
     A coroutine on purpose: AsyncIOScheduler runs plain functions in a thread pool, where
     this would iterate the limiter's dict while the event loop is changing it.
     """
     anonymous_limiter.sweep()
     counts, clients = anonymous_limiter.take_summary()
-    dropped_keyed, dropped_anon = store_mod.take_dropped_writes()
     total = sum(counts.values())
-    if not (total or dropped_keyed or dropped_anon):
+    if not total:
         return
     logger.warning(
-        'Anonymous rate limit: %d requests refused in the last minute (rest %d, mcp %d) from %d clients; '
-        'usage writes dropped: keyed %d, anonymous %d',
-        total, counts['rest'], counts['mcp'], clients, dropped_keyed, dropped_anon,
+        'Anonymous rate limit: %d requests refused in the last minute (rest %d, mcp %d) from %d clients',
+        total, counts['rest'], counts['mcp'], clients,
     )

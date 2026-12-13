@@ -8,7 +8,7 @@ from fastapi.routing import APIRoute
 
 from israel_transport_api.auth.client import normalize_client
 from israel_transport_api.auth.paths import route_path
-from israel_transport_api.auth.ratelimit import SlidingWindowLimiter, anonymous_limiter
+from israel_transport_api.auth.ratelimit import SlidingWindowLimiter, anonymous_limiter, client_key
 from israel_transport_api.auth.store import ANONYMOUS_KEY_ID, KeyStore, safe_record_usage
 from israel_transport_api.config import env
 
@@ -83,7 +83,7 @@ class ApiKeyAuthMiddleware:
                 key_id = None
                 limit = env.ANONYMOUS_RATE_LIMIT
                 if scope['type'] == 'http' and limit > 0:
-                    ip = scope['client'][0] if scope.get('client') else 'unknown'
+                    ip = client_key(scope['client'][0]) if scope.get('client') else 'unknown'
                     retry = self.limiter.hit(ip, limit)
                     if retry is not None:
                         path = route_path(scope)

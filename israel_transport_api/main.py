@@ -14,7 +14,7 @@ from israel_transport_api.auth import sql
 from israel_transport_api.auth.middleware import ApiKeyAuthMiddleware
 from israel_transport_api.auth.paths import normalize_root_path
 from israel_transport_api.auth.ratelimit import log_minute_summary
-from israel_transport_api.auth.store import PgKeyStore, drain_usage_writes
+from israel_transport_api.auth.store import PgKeyStore, drain_usage_writes, log_dropped_writes
 from israel_transport_api.__version__ import version
 from israel_transport_api.config import env
 from israel_transport_api.gtfs import init_gtfs_data, stops_router, routes_router
@@ -48,6 +48,7 @@ async def lifespan(_):
 
         misc.scheduler.add_job(init_gtfs_data, args=(conn, True,), trigger=daily_trigger)
         misc.scheduler.add_job(log_minute_summary, 'interval', seconds=60)
+        misc.scheduler.add_job(log_dropped_writes, 'interval', seconds=60)
         misc.scheduler.start()
 
         asyncio.create_task(init_gtfs_data(conn))
