@@ -71,6 +71,31 @@ def test_full_table_refuses_new_client_and_sweeps_idle():
     assert set(lim._hits) == {'c'}
 
 
+def test_full_table_sweeps_at_most_once_per_interval(monkeypatch):
+    lim, clock = make(max_clients=2)
+    sweeps = []
+    real_sweep = lim.sweep
+    monkeypatch.setattr(lim, 'sweep', lambda: (sweeps.append(clock.t), real_sweep()))
+    lim.hit('a', 5)
+    lim.hit('b', 5)
+    assert lim.hit('c', 5) == 60 and len(sweeps) == 1
+    clock.t += ratelimit.MISS_SWEEP_INTERVAL - 0.001
+    assert lim.hit('d', 5) == 60 and len(sweeps) == 1  # within the interval: O(1) refusal
+    clock.t += 0.001
+    assert lim.hit('e', 5) == 60 and len(sweeps) == 2  # interval elapsed: sweeps again
+
+
+def test_aged_out_entry_freed_by_next_allowed_sweep(monkeypatch):
+    lim, clock = make(max_clients=1)
+    lim.hit('a', 5)                    # t=1000
+    clock.t += 59.5
+    assert lim.hit('b', 5) == 60       # sweep at 1059.5 frees nothing
+    clock.t += 0.6                     # 'a' aged out at 1060, last sweep 0.6 s ago
+    assert lim.hit('b', 5) == 60       # waits for the interval
+    clock.t += 0.4
+    assert lim.hit('b', 5) is None     # sweep allowed again, 'a' freed
+
+
 def test_sweep_removes_idle_clients():
     lim, clock = make()
     lim.hit('a', 5)

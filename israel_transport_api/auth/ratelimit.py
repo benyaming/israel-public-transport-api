@@ -15,9 +15,11 @@ _IPV6_SUBNET_MASK = ~((1 << 64) - 1)
 def client_key(ip: str) -> str:
     """The budget key for a client address: IPv4 as is, IPv6 by its /64.
 
-    A /64 is one subscriber's prefix, and every address inside it is the client's to use:
-    keying on the full address would let one host rotate addresses for unlimited budgets
-    (and fill the client table). IPv4-mapped IPv6 counts as the IPv4 address.
+    Every address inside a /64 is free for its holder to use, so keying on the full address
+    would let one host rotate addresses for unlimited budgets (and fill the client table).
+    The whole /64 shares N: usually that is one subscriber, but on a shared Wi-Fi /64 the
+    riders share the budget, just as they do behind an IPv4 NAT. IPv4-mapped IPv6 counts as
+    the IPv4 address.
     """
     try:
         addr = ipaddress.ip_address(ip)
@@ -34,6 +36,12 @@ def client_key(ip: str) -> str:
 # full, new anonymous IPs are refused (fail closed: keyed clients are unaffected).
 MAX_TRACKED_CLIENTS = 10_000
 
+# A sweep of a full table walks every entry (~0.45 ms at 10k); while the table is full of
+# active clients a sweep frees nothing, so a stream of new clients would pay it on every
+# refused request. Sweeping at most once a second keeps that to ~0.05% of one core, and the
+# window is 60 s, so an entry that ages out waits at most 1 s longer to be freed.
+MISS_SWEEP_INTERVAL = 1.0
+
 
 class SlidingWindowLimiter:
     """Per-client sliding-window limiter; only accepted requests are recorded."""
@@ -46,6 +54,7 @@ class SlidingWindowLimiter:
         self.max_clients = max_clients
         self.clock = clock
         self._hits: dict[str, collections.deque[float]] = {}
+        self._last_sweep = float('-inf')
         self._rejections: collections.Counter = collections.Counter()
         self._rejected_clients: set[str] = set()
 
@@ -61,7 +70,8 @@ class SlidingWindowLimiter:
                 dq = None
         if dq is None:
             if len(self._hits) >= self.max_clients:
-                self.sweep()
+                if now - self._last_sweep >= MISS_SWEEP_INTERVAL:
+                    self.sweep()
                 if len(self._hits) >= self.max_clients:
                     return int(self.window)
             if limit <= 0:
@@ -74,6 +84,7 @@ class SlidingWindowLimiter:
 
     def sweep(self) -> None:
         now = self.clock()
+        self._last_sweep = now
         for client in [c for c, dq in self._hits.items() if not dq or now - dq[-1] >= self.window]:
             del self._hits[client]
 
@@ -90,6 +101,7 @@ class SlidingWindowLimiter:
 
     def reset(self) -> None:
         self._hits.clear()
+        self._last_sweep = float('-inf')
         self._rejections = collections.Counter()
         self._rejected_clients = set()
 
