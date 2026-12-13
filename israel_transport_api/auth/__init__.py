@@ -1,2 +1,5 @@
-"""API key authentication. Submodules are imported directly (this package stays import-light
-so the key CLI works without the service environment)."""
+"""API key authentication.
+
+This package stays import-light so ``python -m israel_transport_api.keys --help`` works
+without the service env; real CLI commands still need the full ``config.Env``.
+"""

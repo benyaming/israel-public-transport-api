@@ -27,15 +27,21 @@ async def lifespan(_):
     app.state.conn = conn
     mcp_server.set_connection(conn)
 
-    # API keys and usage live on their own small pool, never on the shared GTFS
+    # API keys and usage live on their own small pools, never on the shared GTFS
     # connection (which is busy during the daily reload).
-    pool = AsyncConnectionPool(env.DB_DSN, min_size=1, max_size=4, open=False, kwargs={'autocommit': True})
-    await pool.open()
+    # Separate pools: usage writes can never starve (or be starved by) authentication,
+    # and a slow DB fails authentication closed after 5s instead of the 30s default.
+    auth_pool = AsyncConnectionPool(
+        env.DB_DSN, min_size=1, max_size=4, timeout=5, open=False, kwargs={'autocommit': True})
+    usage_pool = AsyncConnectionPool(env.DB_DSN, min_size=1, max_size=2, open=False, kwargs={'autocommit': True})
+    await auth_pool.open()
+    await usage_pool.open()
     try:
-        async with pool.connection() as auth_conn:
+        async with auth_pool.connection() as auth_conn:
             await auth_conn.execute(sql.DDL)
-        store = PgKeyStore(pool)
-        app.state.auth_pool = pool
+        store = PgKeyStore(auth_pool, usage_pool)
+        app.state.auth_pool = auth_pool
+        app.state.usage_pool = usage_pool
         app.state.auth_store = store
         mcp_server.set_auth_store(store)
 
@@ -50,7 +56,8 @@ async def lifespan(_):
             yield
     finally:
         await drain_usage_writes()
-        await pool.close()
+        await usage_pool.close()
+        await auth_pool.close()
 
 
 app = FastAPI(

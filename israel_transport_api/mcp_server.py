@@ -23,10 +23,7 @@ from israel_transport_api.siri.siri_models import VehicleLocation
 
 logger = logging.getLogger('mcp_server')
 
-# The streamable endpoint lives at "/mcp"; the app is mounted at the root (see
-# main.py). Mounting the sub-app at "/mcp" instead would leave its route at "/",
-# which makes Starlette 307-redirect "/mcp" -> "/mcp/" — and behind a path-stripping
-# reverse proxy that redirect drops the prefix and the client never connects.
+
 class CountingFastMCP(FastMCP):
     """FastMCP that counts each ``tools/call`` per API key (known tool names only).
 
@@ -48,18 +45,26 @@ class CountingFastMCP(FastMCP):
             raise
         finally:
             if known:
-                await self._record(name, error)
+                self._record(name, error)
 
-    async def _record(self, name: str, error: bool) -> None:
+    def _record(self, name: str, error: bool) -> None:
         try:
-            state = self.get_context().request_context.request.state
-        except Exception:
+            state = self.get_context().request_context.request.scope['state']
+        except (ValueError, LookupError, AttributeError):
+            # Context.request_context raises ValueError outside a request (e.g. stdio or a
+            # direct call), and the scope has no state if the auth middleware did not run.
+            logger.warning('MCP tool %s called without request state; usage not counted', name)
             return
         if _auth_store is None:
+            logger.warning('MCP tool %s called before the auth store is set; usage not counted', name)
             return
-        await safe_record_usage(_auth_store, state, 'mcp', name, error=error)
+        safe_record_usage(_auth_store, state, 'mcp', name, error=error)
 
 
+# The streamable endpoint lives at "/mcp"; the app is mounted at the root (see
+# main.py). Mounting the sub-app at "/mcp" instead would leave its route at "/",
+# which makes Starlette 307-redirect "/mcp" -> "/mcp/" — and behind a path-stripping
+# reverse proxy that redirect drops the prefix and the client never connects.
 mcp = CountingFastMCP(
     'Israel public transport',
     stateless_http=True,

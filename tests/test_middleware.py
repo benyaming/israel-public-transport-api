@@ -7,12 +7,13 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from israel_transport_api.auth.client import normalize_client
-from israel_transport_api.auth.middleware import ApiKeyAuthMiddleware
+from israel_transport_api.auth.middleware import ApiKeyAuthMiddleware, extract_credential
 from israel_transport_api.auth.paths import normalize_root_path, route_path
+from israel_transport_api.config import env
 from tests.conftest import blocked_store, pending_writes, usage
 
 
-def make_app(store, root_path='', allow_anonymous=False):
+def make_app(store, root_path=''):
     app = FastAPI(root_path=root_path, docs_url='/')
 
     @app.get('/stop/by_code/{stop_code}')
@@ -34,7 +35,7 @@ def make_app(store, root_path='', allow_anonymous=False):
         return PlainTextResponse(f'{request.state.api_key_id}')
 
     app.mount('/', Starlette(routes=[Route('/mcp', mcp, methods=['GET', 'POST'])]))
-    app.add_middleware(ApiKeyAuthMiddleware, store_getter=lambda: store, allow_anonymous=allow_anonymous)
+    app.add_middleware(ApiKeyAuthMiddleware, store_getter=lambda: store)
     return app
 
 
@@ -105,9 +106,10 @@ def _store(**kw):
     return FakeStore(**kw)
 
 
-def test_anonymous_only_covers_missing_credentials():
+def test_anonymous_only_covers_missing_credentials(monkeypatch):
+    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', True)
     store = _store()
-    client = TestClient(make_app(store, allow_anonymous=True))
+    client = TestClient(make_app(store))
     assert client.get('/stop/by_code/1').status_code == 200
     assert usage(store) == [(0, 'rest', 'GET /stop/by_code/{stop_code}', 'testclient', 'anonymous', False)]
     assert client.get('/stop/by_code/1', headers={'Authorization': 'Bearer nope'}).status_code == 401
@@ -178,3 +180,48 @@ async def test_blocked_write_does_not_delay_rest_response(store):
     gate.set()
     await drain_usage_writes()
     assert len(store.usage) == 1
+
+
+def test_query_name_must_be_literal_and_value_is_decoded(store):
+    scope = lambda qs: {'headers': [], 'query_string': qs}  # noqa: E731
+    assert extract_credential(scope(b'api%5Fkey=good')) is None  # encoded name: not a credential
+    assert extract_credential(scope(b'API_KEY=good')) is None
+    assert extract_credential(scope(b'x=1&api_key=a%2Bb%20c+d')) == ('a+b c d', 'query')
+    client = TestClient(make_app(store))
+    assert client.get('/stop/by_code/1?api%5Fkey=good').status_code == 401
+    assert client.get('/stop/by_code/1?api_key=%67ood').status_code == 200
+
+
+UNUSABLE = [
+    {'headers': {'Authorization': 'Basic abc'}},
+    {'headers': {'Authorization': 'Bearer '}},
+    {'headers': {'Authorization': 'Token good'}},
+    {'headers': {'X-API-Key': ''}},
+    {'headers': {'X-API-Key': '  '}},
+    {'params': {'api_key': ''}},
+    {'headers': {'Authorization': 'Bearer '}, 'params': {'api_key': ''}},
+]
+
+
+@pytest.mark.parametrize('allow', [False, True])
+@pytest.mark.parametrize('req', UNUSABLE)
+def test_present_but_unusable_credential_is_always_401(monkeypatch, allow, req):
+    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', allow)
+    store = _store()
+    r = TestClient(make_app(store)).get('/stop/by_code/1', **req)
+    assert r.status_code == 401
+    assert usage(store) == []
+
+
+@pytest.mark.parametrize('allow', [False, True])
+def test_no_credential_input_only_anonymous_when_allowed(monkeypatch, allow):
+    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', allow)
+    r = TestClient(make_app(_store())).get('/stop/by_code/1')
+    assert r.status_code == (200 if allow else 401)
+
+
+def test_first_usable_credential_wins_over_unusable_earlier_one(store):
+    r = TestClient(make_app(store)).get(
+        '/stop/by_code/1', headers={'Authorization': 'Basic abc', 'X-API-Key': 'good'})
+    assert r.status_code == 200
+    assert usage(store)[0][4] == 'x-api-key'

@@ -12,7 +12,7 @@ from israel_transport_api.siri import router as siri
 from tests.conftest import FakeStore, blocked_store, pending_writes, usage
 
 URL = '/siri/track_vehicle/5200/123?api_key=good'
-TEMPLATE = '/siri/track_vehicle/{stop_code}/{vehicle_plate_number}'
+TEMPLATE = next(r.path for r in siri.siri_router.routes if r.path.endswith('/track_vehicle/{stop_code}/{vehicle_plate_number}'))
 
 
 class Loc:
@@ -71,9 +71,11 @@ def test_disconnect_stops_polling(setup):
     with client.websocket_connect(URL) as ws:
         ws.receive_json()
         leave(ws)
-    n = calls['n']
-    time.sleep(0.2)
-    assert calls['n'] == n
+        # Observed before TestClient's __exit__ would cancel the app anyway: the handler
+        # itself must stop polling once the client is gone.
+        n = calls['n']
+        time.sleep(0.2)
+        assert calls['n'] == n
 
 
 def test_revocation_closes_1008(setup):

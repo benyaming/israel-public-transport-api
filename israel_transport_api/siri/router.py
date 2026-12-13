@@ -14,9 +14,6 @@ logger = logging.getLogger('siri_router')
 
 siri_router = APIRouter(prefix='/siri', tags=['Siri'])
 
-# Route template, never the concrete path: keeps usage cardinality bounded.
-WS_ENDPOINT = '/siri/track_vehicle/{stop_code}/{vehicle_plate_number}'
-
 
 @siri_router.get('/get_routes_for_stop/{stop_code}')
 async def get_routes_for_stop(
@@ -44,12 +41,14 @@ async def track_vehicle(
 ):
     await ws.accept()
     store = ws.app.state.auth_store
-    state = ws.state
-    key_id = getattr(state, 'api_key_id', None)
+    state = ws.scope.setdefault('state', {})
+    key_id = state.get('api_key_id')
+    # The route template, never the concrete path: keeps usage cardinality bounded.
+    endpoint = ws.scope['route'].path
     if key_id is None:
         await ws.close(code=1008)
         return
-    await safe_record_usage(store, state, 'ws', WS_ENDPOINT)
+    safe_record_usage(store, state, 'ws', endpoint)
 
     async def receiver():
         # Nothing is expected from the client; reading is how a disconnect is noticed.
@@ -77,7 +76,7 @@ async def track_vehicle(
                 error = True
                 raise
             finally:
-                await safe_record_usage(store, state, 'ws-poll', WS_ENDPOINT, error=error)
+                safe_record_usage(store, state, 'ws-poll', endpoint, error=error)
             resp and previous_resp != resp and await ws.send_json(resp.model_dump())
             previous_resp = resp
             await sleep(env.WS_UPDATE_INTERVAL)

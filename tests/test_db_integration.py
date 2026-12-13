@@ -63,7 +63,7 @@ def test_stats_windows_are_independent_of_days(conn):
 
 
 async def test_authenticate_revoke_usage_and_stats(conn, pool):
-    store = PgKeyStore(pool)
+    store = PgKeyStore(pool, pool)
     key = generate_key()
     conn.execute(sql.INSERT_KEY, ('alice', hash_key(key), key[:12]))
     # duplicate active name refused
@@ -74,9 +74,11 @@ async def test_authenticate_revoke_usage_and_stats(conn, pool):
     assert key_id is not None
     assert await store.authenticate('wrong') is None
     assert await store.is_active(key_id)
-    assert conn.execute('SELECT last_used_at FROM api_keys').fetchone()[0] is not None
+    # authenticate is read-only; last_used_at moves with the background usage write
+    assert conn.execute('SELECT last_used_at FROM api_keys').fetchone()[0] is None
 
     await store.record_usage(key_id, 'rest', 'GET /x', 'curl', 'bearer', False)
+    assert conn.execute('SELECT last_used_at FROM api_keys').fetchone()[0] is not None
     await store.record_usage(key_id, 'rest', 'GET /x', 'curl', 'bearer', True)
     await store.record_usage(key_id, 'mcp', 'find_stop_by_code', 'claude-code', 'query', False)
     await store.record_usage(0, 'rest', 'GET /x', 'unknown', 'anonymous', False)
@@ -92,8 +94,10 @@ async def test_authenticate_revoke_usage_and_stats(conn, pool):
     assert 'GET /x' in breakdown and 'find_stop_by_code' in breakdown
     assert 'GET /x' in cli.stats_breakdown(conn, 'anonymous', 30)
 
-    daily = cli.stats_daily(conn, 'alice', 14)
-    assert '3' in daily and 'rest GET /x' in daily
+    rows = conn.execute(sql.STATS_DAILY, ([key_id], 14)).fetchall()
+    assert len(rows) == 1
+    assert rows[0][1:] == (3, 1, 'rest GET /x')  # calls, errors, top endpoint
+    assert 'rest GET /x' in cli.stats_daily(conn, 'alice', 14)
 
     assert cli.cmd_revoke(conn, 'alice') == 0
     assert cli.cmd_revoke(conn, 'alice') == 1

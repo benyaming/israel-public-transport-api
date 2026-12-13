@@ -18,6 +18,7 @@ import time  # noqa: E402
 import pytest  # noqa: E402
 
 from israel_transport_api.auth import store as store_mod  # noqa: E402
+from israel_transport_api.config import env  # noqa: E402
 
 
 def settle(timeout=3.0):
@@ -29,6 +30,7 @@ def settle(timeout=3.0):
 
 @pytest.fixture(autouse=True)
 def _clean_pending_writes(monkeypatch):
+    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', False)
     store_mod._pending_writes.clear()
     yield
     store_mod._pending_writes.clear()
@@ -37,10 +39,9 @@ def _clean_pending_writes(monkeypatch):
 class FakeStore:
     """In-memory KeyStore: key string -> id; records usage rows as tuples."""
 
-    def __init__(self, keys=None, revoked=(), allow_anonymous=False):
+    def __init__(self, keys=None, revoked=()):
         self.keys = dict(keys or {'good': 1})
         self.revoked = set(revoked)
-        self.allow_anonymous = allow_anonymous
         self.usage = []
         self.fail_auth = False
         self.fail_usage = False
@@ -57,7 +58,7 @@ class FakeStore:
         if self.fail_active:
             raise RuntimeError('db down')
         if key_id == 0:
-            return self.allow_anonymous
+            return env.ALLOW_ANONYMOUS
         return key_id not in self.revoked
 
     async def record_usage(self, key_id, channel, endpoint, client, auth_via, error):

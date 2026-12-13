@@ -5,9 +5,14 @@ import sys
 import psycopg
 
 from israel_transport_api.auth import sql
-from israel_transport_api.auth.store import generate_key, hash_key, key_display_prefix
+from israel_transport_api.auth.store import ANONYMOUS_KEY_ID, generate_key, hash_key, key_display_prefix
 
 ANONYMOUS_NAME = '(anonymous)'
+RESERVED_NAMES = ('anonymous', ANONYMOUS_NAME)
+
+
+def is_anonymous_name(name: str) -> bool:
+    return name in RESERVED_NAMES
 
 
 def format_table(headers: list[str], rows: list[list]) -> str:
@@ -24,7 +29,7 @@ def _ts(value) -> str:
 
 
 def cmd_create(conn, name: str) -> int:
-    if name in ('anonymous', ANONYMOUS_NAME):
+    if is_anonymous_name(name):
         print(f'{name!r} is reserved for unauthenticated traffic', file=sys.stderr)
         return 1
     key = generate_key()
@@ -61,12 +66,14 @@ def stats_overview(conn, days: int) -> str:
     usage = {r[0]: r for r in conn.execute(sql.STATS, {'n': days}).fetchall()}
     rows = []
     for key_id in sorted(set(keys) | set(usage)):
-        _, name, prefix, revoked, last_used = keys.get(key_id, (0, ANONYMOUS_NAME, '', None, None))
+        _, name, prefix, revoked, last_used = keys.get(key_id, (ANONYMOUS_KEY_ID, ANONYMOUS_NAME, '', None, None))
         _, today, d7, dn, errors, last_at, clients = usage.get(key_id, (key_id, 0, 0, 0, 0, None, []))
-        if key_id == 0:
+        if key_id == ANONYMOUS_KEY_ID:
             status, last_used = '-', last_at
         else:
             status = 'revoked' if revoked else 'active'
+            # last_used_at moves with every counted call; usage last_at is a cross-check.
+            last_used = max((x for x in (last_used, last_at) if x), default=None)
         rows.append([
             name, prefix, status, today or 0, d7 or 0, dn or 0, errors or 0,
             _ts(last_used), ','.join(clients or []),
@@ -76,8 +83,8 @@ def stats_overview(conn, days: int) -> str:
 
 
 def _key_ids_for_name(conn, name: str) -> list[int]:
-    if name == 'anonymous' or name == ANONYMOUS_NAME:
-        return [0]
+    if is_anonymous_name(name):
+        return [ANONYMOUS_KEY_ID]
     return [r[0] for r in conn.execute(sql.KEYS_FOR_STATS).fetchall() if r[1] == name]
 
 

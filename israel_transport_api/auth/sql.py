@@ -28,9 +28,12 @@ CREATE TABLE IF NOT EXISTS api_key_usage (
 """
 
 AUTHENTICATE = """
-UPDATE api_keys SET last_used_at = GREATEST(last_used_at, now())
-WHERE key_hash = %s AND revoked_at IS NULL
-RETURNING id
+SELECT id FROM api_keys WHERE key_hash = %s AND revoked_at IS NULL
+"""
+
+# Run by the background usage write, never on the request path.
+TOUCH_KEY = """
+UPDATE api_keys SET last_used_at = GREATEST(last_used_at, now()) WHERE id = %s
 """
 
 IS_ACTIVE = "SELECT 1 FROM api_keys WHERE id = %s AND revoked_at IS NULL"

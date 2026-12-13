@@ -8,7 +8,7 @@ from tests.conftest import blocked_store, pending_writes
 
 class FakeRequest:
     def __init__(self, state):
-        self.state = state
+        self.scope = {'state': state}
 
 
 class FakeRC:
@@ -16,10 +16,8 @@ class FakeRC:
         self.request = FakeRequest(state)
 
 
-class State:
-    api_key_id = 7
-    auth_via = 'bearer'
-    client = 'claude-code'
+def State():
+    return {'api_key_id': 7, 'auth_via': 'bearer', 'client': 'claude-code'}
 
 
 @pytest.fixture
@@ -102,3 +100,17 @@ async def test_blocked_write_does_not_delay_tool_and_cancel_counts_as_plain_call
         await task
     await drain_usage_writes()
     assert wired.usage == [(7, 'mcp', 'get_available_routes_for_stop', 'claude-code', 'bearer', False)]
+
+
+async def test_missing_request_state_warns_and_does_not_break_tool(store, monkeypatch, caplog):
+    async def fake_find(code, conn):
+        return []
+
+    mcp_server.set_auth_store(store)
+    monkeypatch.setattr(mcp_server.routes_repository, 'get_available_routes_for_stop', fake_find)
+    monkeypatch.setattr(mcp_server, '_conn', object())
+    with caplog.at_level('WARNING'):
+        await mcp_server.mcp.call_tool('get_available_routes_for_stop', {'stop_code': 1})
+    assert 'usage not counted' in caplog.text
+    assert store.usage == []
+    mcp_server.set_auth_store(None)
