@@ -103,6 +103,12 @@ class ApiKeyAuthMiddleware:
             nonlocal status
             if message['type'] == 'http.response.start':
                 status = message['status']
+                # A key-protected response must never be served from a shared cache to a
+                # caller without a key, nor after the key is revoked.
+                headers = list(message.get('headers', []))
+                if not any(k.lower() == b'cache-control' for k, _ in headers):
+                    headers.append((b'cache-control', b'private, no-store'))
+                    message = {**message, 'headers': headers}
             await send(message)
 
         try:

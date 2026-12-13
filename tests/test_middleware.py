@@ -84,6 +84,15 @@ def test_each_credential_source(store, headers, params, via):
     assert usage(store) == [(1, 'rest', 'GET /stop/by_code/{stop_code}', 'claude-code', via, False)]
 
 
+def test_protected_responses_are_not_cacheable_public_ones_untouched(store):
+    client = TestClient(make_app(store))
+    for path in ('/stop/by_code/1', '/mcp'):
+        r = client.get(path, headers={'X-API-Key': 'good'})
+        assert r.status_code == 200
+        assert r.headers['cache-control'] == 'private, no-store'
+    assert 'cache-control' not in client.get('/openapi.json').headers
+
+
 def test_first_credential_wins(store):
     client = TestClient(make_app(store))
     r = client.get('/stop/by_code/1', headers={'Authorization': 'Bearer bad', 'X-API-Key': 'good'})

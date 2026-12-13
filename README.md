@@ -93,8 +93,11 @@ For older versions whose `claude_desktop_config.json` only speaks stdio, bridge 
       "command": "npx",
       "args": [
         "-y", "mcp-remote", "https://api.ginzburg.io/il_transport/mcp",
-        "--header", "Authorization: Bearer <KEY>"
-      ]
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <KEY>"
+      }
     }
   }
 }
