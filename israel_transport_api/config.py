@@ -19,6 +19,10 @@ class Env(BaseSettings):
 
     WS_UPDATE_INTERVAL: int = 5
 
+    # Temporary rollout switch: when true, requests with no credential at all are served
+    # (counted as anonymous). Invalid or revoked keys are always rejected.
+    ALLOW_ANONYMOUS: bool = False
+
     # MCP DNS-rebinding protection. When MCP_ALLOWED_HOSTS is non-empty, the mounted
     # /mcp endpoint validates the Host header against this allow-list (supports
     # "host:*" port wildcards). Empty/unset (default) disables the check, which is

@@ -1,0 +1,125 @@
+import json
+import logging
+import re
+from typing import Callable
+from urllib.parse import parse_qs
+
+from fastapi.routing import APIRoute
+
+from israel_transport_api.auth.client import normalize_client
+from israel_transport_api.auth.paths import route_path
+from israel_transport_api.auth.store import ANONYMOUS_KEY_ID, KeyStore, safe_record_usage
+from israel_transport_api.config import env
+
+logger = logging.getLogger('auth')
+
+# Served without a key and never counted: the Swagger UI page and what it loads.
+PUBLIC_PATHS = frozenset({'/', '/openapi.json', '/redoc', '/docs/oauth2-redirect'})
+
+_BEARER = re.compile(r'^bearer\s+(.*)$', re.IGNORECASE)
+
+
+def extract_credential(scope) -> tuple[str, str] | None:
+    """Return (credential, auth_via) from the first source present, or None."""
+    headers = {k.lower(): v for k, v in scope.get('headers', [])}
+    auth = headers.get(b'authorization')
+    if auth is not None:
+        m = _BEARER.match(auth.decode('latin-1').strip())
+        if m:
+            return m.group(1).strip(), 'bearer'
+    x_key = headers.get(b'x-api-key')
+    if x_key is not None:
+        return x_key.decode('latin-1').strip(), 'x-api-key'
+    query = parse_qs(scope.get('query_string', b'').decode('latin-1'))
+    if 'api_key' in query:
+        return query['api_key'][0].strip(), 'query'
+    return None
+
+
+def _user_agent(scope) -> str | None:
+    for k, v in scope.get('headers', []):
+        if k.lower() == b'user-agent':
+            return v.decode('latin-1')
+    return None
+
+
+class ApiKeyAuthMiddleware:
+    """Pure-ASGI API key enforcement and usage counting (no BaseHTTPMiddleware: /mcp streams)."""
+
+    def __init__(self, app, store_getter: Callable[[], KeyStore], allow_anonymous: bool | None = None):
+        self.app = app
+        self.store_getter = store_getter
+        self._allow_anonymous = allow_anonymous
+
+    @property
+    def allow_anonymous(self) -> bool:
+        return env.ALLOW_ANONYMOUS if self._allow_anonymous is None else self._allow_anonymous
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] not in ('http', 'websocket'):
+            return await self.app(scope, receive, send)
+        if scope['type'] == 'http' and route_path(scope) in PUBLIC_PATHS:
+            return await self.app(scope, receive, send)
+
+        try:
+            store = self.store_getter()
+            cred = extract_credential(scope)
+            if cred is None:
+                key_id = ANONYMOUS_KEY_ID if self.allow_anonymous else None
+                auth_via = 'anonymous'
+            else:
+                key_id = await store.authenticate(cred[0]) if cred[0] else None
+                auth_via = cred[1]
+        except Exception:
+            logger.exception('API key lookup failed')
+            return await self._reject(scope, send, unavailable=True)
+
+        if key_id is None:
+            return await self._reject(scope, send)
+
+        client = normalize_client(_user_agent(scope))
+        state = scope.setdefault('state', {})
+        state['api_key_id'] = key_id
+        state['auth_via'] = auth_via
+        state['client'] = client
+
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+
+        status = None
+
+        async def send_wrapper(message):
+            nonlocal status
+            if message['type'] == 'http.response.start':
+                status = message['status']
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            # Only matched FastAPI routes are counted, by template (bounded cardinality).
+            # The MCP mount counts per tool itself; 404s have no route and are skipped.
+            route = scope.get('route')
+            if isinstance(route, APIRoute):
+                await safe_record_usage(
+                    store, state, 'rest', f"{scope['method']} {route.path}",
+                    error=status is None or status >= 400,
+                )
+
+    @staticmethod
+    async def _reject(scope, send, unavailable: bool = False):
+        if scope['type'] == 'websocket':
+            await send({'type': 'websocket.close', 'code': 1011 if unavailable else 1008})
+            return
+        if unavailable:
+            status, detail, extra = 503, 'Authentication service unavailable', []
+        else:
+            status, detail = 401, 'Invalid or missing API key'
+            extra = [(b'www-authenticate', b'Bearer')]
+        body = json.dumps({'detail': detail}).encode()
+        await send({
+            'type': 'http.response.start',
+            'status': status,
+            'headers': [(b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()), *extra],
+        })
+        await send({'type': 'http.response.body', 'body': body})

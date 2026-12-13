@@ -2,6 +2,45 @@
 
 Israel public transport API — stops, routes and real-time (SIRI) arrivals.
 
+## Authentication
+
+Every REST, MCP and WebSocket request needs an API key (the Swagger page at `/` and
+`/openapi.json` are public). To get a key, ask the maintainer. Send it as
+`Authorization: Bearer <KEY>` (or `X-API-Key: <KEY>`); clients that cannot set headers
+(browser WebSockets, the ChatGPT connector) may use `?api_key=<KEY>` instead. Keys are
+stored hashed. A REST/MCP request with a missing, invalid or revoked key gets `401`. A WebSocket
+with a missing or invalid key is refused before the handshake completes (clients see an HTTP 403
+handshake failure, not a close code); a key revoked while a WebSocket is open closes it with code `1008`.
+
+```sh
+curl -H "Authorization: Bearer <KEY>" https://api.ginzburg.io/il_transport/stop/by_code/5200
+```
+
+Set `ALLOW_ANONYMOUS=true` to temporarily also serve requests that send no credential
+at all (counted as `(anonymous)`; invalid keys are still rejected). Default is `false`.
+
+### Managing keys
+
+```sh
+python -m israel_transport_api.keys create NAME     # prints the key once
+python -m israel_transport_api.keys list
+python -m israel_transport_api.keys revoke NAME
+python -m israel_transport_api.keys stats [--days 30]            # one row per key
+python -m israel_transport_api.keys stats NAME [--days 30]       # per channel/endpoint/client
+python -m israel_transport_api.keys stats NAME --daily [--days 14]
+```
+
+In the Docker image the dependencies live in the project's uv environment, so run the CLI
+through `uv` (the container's working directory is already inside the project):
+
+```sh
+docker exec -it <container> uv run python -m israel_transport_api.keys list
+```
+
+Usage is counted daily (Israel time) per key, channel (`rest`, `mcp`, `ws`, `ws-poll`),
+endpoint or tool, client (User-Agent family) and auth method. `stats anonymous` shows
+unauthenticated traffic.
+
 ## MCP interface
 
 The same operations are exposed over the [Model Context Protocol](https://modelcontextprotocol.io)
@@ -34,13 +73,15 @@ when running locally). Below are configs for the most popular MCP clients.
 #### Claude Code
 
 ```sh
-claude mcp add --transport http israel-transport https://api.ginzburg.io/il_transport/mcp
+claude mcp add --transport http israel-transport https://api.ginzburg.io/il_transport/mcp \
+  --header "Authorization: Bearer <KEY>"
 ```
 
 #### Claude Desktop
 
 Easiest via the UI: **Settings → Connectors → Add custom connector**, then enter a name
-and the `/mcp` URL.
+and the `/mcp` URL; under advanced settings choose the sign-in method **API key** and
+send it as `Authorization: Bearer`, using your key. (The same applies to claude.ai custom connectors.)
 
 For older versions whose `claude_desktop_config.json` only speaks stdio, bridge with
 [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) (requires Node.js):
@@ -50,7 +91,10 @@ For older versions whose `claude_desktop_config.json` only speaks stdio, bridge 
   "mcpServers": {
     "israel-transport": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://api.ginzburg.io/il_transport/mcp"]
+      "args": [
+        "-y", "mcp-remote", "https://api.ginzburg.io/il_transport/mcp",
+        "--header", "Authorization: Bearer <KEY>"
+      ]
     }
   }
 }
@@ -60,7 +104,8 @@ For older versions whose `claude_desktop_config.json` only speaks stdio, bridge 
 
 ChatGPT connects to remote MCP servers as **custom connectors** (available on paid
 plans). Enable **Settings → Connectors → Advanced → Developer mode**, then **Add custom
-connector** and paste the server URL `https://api.ginzburg.io/il_transport/mcp`. ChatGPT cannot
+connector** and paste the server URL `https://api.ginzburg.io/il_transport/mcp?api_key=<KEY>` with
+authentication set to **No authentication** (ChatGPT cannot send custom headers). ChatGPT cannot
 run local stdio servers and requires a public **HTTPS** endpoint (note the `https://` — a
 plain-`http` URL or `localhost` will not be accepted).
 
@@ -74,6 +119,7 @@ experimental_use_rmcp_client = true
 
 [mcp_servers.israel-transport]
 url = "https://api.ginzburg.io/il_transport/mcp"
+bearer_token_env_var = "ISRAEL_TRANSPORT_API_KEY"   # export it with your key
 ```
 
 #### VS Code (GitHub Copilot agent mode)
@@ -85,7 +131,8 @@ In `.vscode/mcp.json`:
   "servers": {
     "israel-transport": {
       "type": "http",
-      "url": "https://api.ginzburg.io/il_transport/mcp"
+      "url": "https://api.ginzburg.io/il_transport/mcp",
+      "headers": { "Authorization": "Bearer <KEY>" }
     }
   }
 }
@@ -98,7 +145,8 @@ In `.vscode/mcp.json`:
   "mcpServers": {
     "israel-transport": {
       "type": "http",
-      "url": "https://api.ginzburg.io/il_transport/mcp"
+      "url": "https://api.ginzburg.io/il_transport/mcp",
+      "headers": { "Authorization": "Bearer <KEY>" }
     }
   }
 }

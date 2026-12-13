@@ -5,12 +5,15 @@ streamable HTTP. The server is mounted onto the FastAPI app (see ``main.py``) an
 shares its database connection, which is injected via :func:`set_connection` during
 the app lifespan.
 """
+import asyncio
 import logging
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from psycopg.connection_async import AsyncConnection
 
+from israel_transport_api.auth.paths import route_path
+from israel_transport_api.auth.store import KeyStore, safe_record_usage
 from israel_transport_api.config import env
 from israel_transport_api.gtfs.models import Stop, Route
 from israel_transport_api.gtfs.repository import stops_repository, routes_repository
@@ -24,7 +27,40 @@ logger = logging.getLogger('mcp_server')
 # main.py). Mounting the sub-app at "/mcp" instead would leave its route at "/",
 # which makes Starlette 307-redirect "/mcp" -> "/mcp/" — and behind a path-stripping
 # reverse proxy that redirect drops the prefix and the client never connects.
-mcp = FastMCP(
+class CountingFastMCP(FastMCP):
+    """FastMCP that counts each ``tools/call`` per API key (known tool names only).
+
+    The low-level server is wired to ``self.call_tool`` (see FastMCP.__init__), so this
+    override sees every tool call and not the initialize / list handshakes.
+    """
+
+    async def call_tool(self, name, arguments):
+        known = name in {t.name for t in self._tool_manager.list_tools()}
+        error = False
+        try:
+            result = await super().call_tool(name, arguments)
+            error = bool(getattr(result, 'isError', False))
+            return result
+        except asyncio.CancelledError:
+            raise  # the client went away; the call was issued, so it counts as a plain call
+        except BaseException:
+            error = True
+            raise
+        finally:
+            if known:
+                await self._record(name, error)
+
+    async def _record(self, name: str, error: bool) -> None:
+        try:
+            state = self.get_context().request_context.request.state
+        except Exception:
+            return
+        if _auth_store is None:
+            return
+        await safe_record_usage(_auth_store, state, 'mcp', name, error=error)
+
+
+mcp = CountingFastMCP(
     'Israel public transport',
     stateless_http=True,
     # Reply to POSTs with plain application/json instead of an SSE stream. This server
@@ -42,6 +78,13 @@ mcp = FastMCP(
 
 # Database connection shared with the FastAPI app; set during the app lifespan.
 _conn: AsyncConnection | None = None
+# API key store used for per-tool usage counting; set during the app lifespan.
+_auth_store: KeyStore | None = None
+
+
+def set_auth_store(store: KeyStore | None) -> None:
+    global _auth_store
+    _auth_store = store
 
 
 class DisableProxyBuffering:
@@ -60,11 +103,7 @@ class DisableProxyBuffering:
     async def __call__(self, scope, receive, send):
         # Strip any root_path prefix so the check works whether or not the reverse
         # proxy strips the deployment prefix (e.g. /il_transport) before the app.
-        path = scope.get('path', '')
-        root_path = scope.get('root_path', '')
-        if root_path and path.startswith(root_path):
-            path = path[len(root_path):]
-        if scope['type'] != 'http' or not path.startswith('/mcp'):
+        if scope['type'] != 'http' or not route_path(scope).startswith('/mcp'):
             return await self.app(scope, receive, send)
 
         async def send_wrapper(message):
