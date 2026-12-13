@@ -10,15 +10,22 @@
       "fmt": "%(c_fg_green)s%(asctime)s %(c_color)s%(levelname)-8s%(c_reset)s %(c_fg_cyan)s[%(name)s] %(c_reset)s%(message)s"
     }
   },
+  "filters": {
+    "redact_api_key": {
+      "()": "israel_transport_api.log_filters.RedactApiKey"
+    }
+  },
   "handlers": {
     "default": {
       "formatter": "default",
-      "class": "logging.StreamHandler"
+      "class": "logging.StreamHandler",
+      "filters": ["redact_api_key"]
     },
     "access": {
       "formatter": "access",
       "class": "logging.StreamHandler",
-      "stream": "ext://sys.stdout"
+      "stream": "ext://sys.stdout",
+      "filters": ["redact_api_key"]
     }
   },
   "loggers": {
