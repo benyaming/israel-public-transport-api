@@ -6,7 +6,7 @@ Israel public transport API — stops, routes and real-time (SIRI) arrivals.
 
 By default every REST, MCP and WebSocket request needs an API key (the Swagger page at `/`
 and `/openapi.json` are public; see `ANONYMOUS_RATE_LIMIT` below for keyless access). To get
-a key, ask the maintainer. Send it as
+a key, email [contact@benyamin.ginzburg.io](mailto:contact@benyamin.ginzburg.io). Send it as
 `Authorization: Bearer <KEY>` (or `X-API-Key: <KEY>`); clients that cannot set headers
 (browser WebSockets, the ChatGPT connector) may use `?api_key=<KEY>` instead. Keys are
 stored hashed. A REST/MCP request with an invalid or revoked key gets `401`, and so does one
