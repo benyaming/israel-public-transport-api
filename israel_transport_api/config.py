@@ -24,8 +24,9 @@ class Env(BaseSettings):
     ANONYMOUS_RATE_LIMIT: int = Field(0, ge=0)
 
     # Proxies whose X-Forwarded-For uvicorn trusts for the client IP (comma-separated
-    # IPs/CIDRs). Set to the reverse proxy's address or docker network, never '*' when the
-    # port is reachable directly.
+    # IPs/CIDRs). Set to the reverse proxy's own address. Each trusted address can pick the
+    # client IP the rate limit keys on, so a CIDR only for a network where nothing but
+    # trusted proxies reaches this port, and never '*'.
     FORWARDED_ALLOW_IPS: str = '127.0.0.1'
 
     # MCP DNS-rebinding protection. When MCP_ALLOWED_HOSTS is non-empty, the mounted

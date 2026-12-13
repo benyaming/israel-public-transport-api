@@ -32,10 +32,13 @@ Rate-limited (`429`) requests are not in `keys stats`; a WARNING line once a min
 summarizes them (by channel and number of clients). If the usage DB stalls, a separate
 WARNING line counts the usage writes dropped. Admitted anonymous calls stay in `keys stats anonymous`.
 
-The limit keys on the client IP. Behind nginx set `FORWARDED_ALLOW_IPS` to nginx's address
-(or docker network), comma-separated IPs/CIDRs (default `127.0.0.1`), and make nginx send
-`proxy_set_header X-Forwarded-For $remote_addr;`; otherwise every anonymous client shares
-nginx's IP and one budget.
+The limit keys on the client IP. Behind nginx set `FORWARDED_ALLOW_IPS` (comma-separated
+IPs/CIDRs, default `127.0.0.1`) to nginx's own address (give the nginx container a static IP),
+and make nginx send `proxy_set_header X-Forwarded-For $remote_addr;`; otherwise every anonymous
+client shares nginx's IP and one budget. Every trusted address may set the client IP through
+that header, so trust a CIDR only for a network where nothing but trusted proxies can reach the
+API's port: a whole shared docker network would let any container there spend (or exhaust)
+another client's budget.
 
 Upgrading: remove any `ALLOW_ANONYMOUS` line from the `.env` file first, since
 pydantic-settings refuses unknown keys there.
