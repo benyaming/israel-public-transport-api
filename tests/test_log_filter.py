@@ -3,6 +3,8 @@ import logging
 import logging.config
 from pathlib import Path
 
+import pytest
+
 from israel_transport_api.log_filters import RedactApiKey
 
 
@@ -26,6 +28,27 @@ def test_websocket_message_and_dict_args():
     r = make('%(url)s', ({'url': '/x?api_key=ilt_secret'},))
     RedactApiKey().filter(r)
     assert r.getMessage() == '/x?api_key=[REDACTED]'
+
+
+@pytest.mark.parametrize('query, expected', [
+    ('api%5Fkey=ilt_secret', 'api%5Fkey=[REDACTED]'),
+    ('api_%6Bey=ilt_secret', 'api_%6Bey=[REDACTED]'),
+    ('API_KEY=ilt_secret', 'API_KEY=[REDACTED]'),
+    ('x=1&api%5fkey=ilt_secret&y=2', 'x=1&api%5fkey=[REDACTED]&y=2'),
+    ('api_key=ilt%2Bsecret', 'api_key=[REDACTED]'),
+])
+def test_encoded_or_cased_key_names_are_redacted(query, expected):
+    r = make('%s - "%s %s HTTP/%s" %d', ('1.2.3.4:5', 'GET', f'/mcp?{query}', '1.1', 401))
+    RedactApiKey().filter(r)
+    out = r.getMessage()
+    assert 'secret' not in out
+    assert f'/mcp?{expected} HTTP/1.1' in out
+
+
+def test_other_params_untouched():
+    r = make('%s', ('/stop/near?lat=32.1&lon=34.8&api_keys=x&my_api_key=y',))
+    RedactApiKey().filter(r)
+    assert r.getMessage() == '/stop/near?lat=32.1&lon=34.8&api_keys=x&my_api_key=y'
 
 
 def test_logger_config_loads_through_dictconfig():
