@@ -9,6 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 from israel_transport_api.auth.client import normalize_client
 from israel_transport_api.auth.middleware import ApiKeyAuthMiddleware, extract_credential
 from israel_transport_api.auth.paths import normalize_root_path, route_path
+from israel_transport_api.auth.ratelimit import anonymous_limiter
 from israel_transport_api.config import env
 from tests.conftest import blocked_store, pending_writes, usage
 
@@ -116,7 +117,7 @@ def _store(**kw):
 
 
 def test_anonymous_only_covers_missing_credentials(monkeypatch):
-    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', True)
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 100)
     store = _store()
     client = TestClient(make_app(store))
     assert client.get('/stop/by_code/1').status_code == 200
@@ -212,21 +213,170 @@ UNUSABLE = [
 ]
 
 
-@pytest.mark.parametrize('allow', [False, True])
+@pytest.mark.parametrize('allow', [0, 100])
 @pytest.mark.parametrize('req', UNUSABLE)
 def test_present_but_unusable_credential_is_always_401(monkeypatch, allow, req):
-    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', allow)
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', allow)
     store = _store()
     r = TestClient(make_app(store)).get('/stop/by_code/1', **req)
     assert r.status_code == 401
     assert usage(store) == []
 
 
-@pytest.mark.parametrize('allow', [False, True])
+@pytest.mark.parametrize('allow', [0, 100])
 def test_no_credential_input_only_anonymous_when_allowed(monkeypatch, allow):
-    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', allow)
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', allow)
     r = TestClient(make_app(_store())).get('/stop/by_code/1')
     assert r.status_code == (200 if allow else 401)
+
+
+def test_anonymous_over_limit_gets_429(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 3)
+    store = _store()
+    client = TestClient(make_app(store))
+    for _ in range(3):
+        assert client.get('/stop/by_code/1').status_code == 200
+    assert len(usage(store)) == 3 and all(u[0] == 0 for u in usage(store))
+    r = client.get('/stop/by_code/1')
+    assert r.status_code == 429
+    assert 1 <= int(r.headers['retry-after']) <= 60
+    assert r.headers['cache-control'] == 'private, no-store'
+    assert r.headers['content-type'] == 'application/json'
+    assert r.json() == {
+        'detail': 'Rate limit exceeded: 3 requests per minute without an API key. Send an API key for more.'}
+    assert len(usage(store)) == 3
+
+
+def test_keyed_requests_are_never_limited(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    client = TestClient(make_app(_store()))
+    for _ in range(10):
+        assert client.get('/stop/by_code/1', headers={'Authorization': 'Bearer good'}).status_code == 200
+
+
+def test_invalid_credential_is_401_not_429_with_positive_limit(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    client = TestClient(make_app(_store()))
+    for _ in range(3):
+        assert client.get('/stop/by_code/1', headers={'Authorization': 'Bearer nope'}).status_code == 401
+
+
+def test_anonymous_websocket_rejected_even_with_positive_limit(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 100)
+    client = TestClient(make_app(_store()))
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect('/ws'):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_public_paths_do_not_consume_budget(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    client = TestClient(make_app(_store()))
+    for path in ('/', '/openapi.json', '/redoc', '/docs/oauth2-redirect') * 3:
+        assert client.get(path).status_code != 429
+    assert client.get('/stop/by_code/1').status_code == 200
+    assert client.get('/stop/by_code/1').status_code == 429
+
+
+def test_mcp_and_404_consume_budget_and_are_attributed(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 2)
+    client = TestClient(make_app(_store()))
+    assert client.get('/mcp').status_code == 200
+    assert client.get('/nope').status_code == 404
+    assert client.get('/mcp').status_code == 429
+    assert client.get('/mcp').status_code == 429
+    assert client.get('/nope').status_code == 429
+    counts, clients = anonymous_limiter.take_summary()
+    assert dict(counts) == {'mcp': 2, 'rest': 1} and clients == 1
+
+
+def test_mcp_attribution_under_root_path(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    client = TestClient(make_app(_store(), root_path='/il'))
+    assert client.get('/il/mcp').status_code == 200
+    assert client.get('/il/mcp').status_code == 429
+    assert dict(anonymous_limiter.take_summary()[0]) == {'mcp': 1}
+
+
+def test_ipv6_clients_share_a_budget_per_64(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    app = make_app(_store())
+    assert TestClient(app, client=('2001:db8:1:2::1', 1)).get('/stop/by_code/1').status_code == 200
+    assert TestClient(app, client=('2001:db8:1:2::99', 1)).get('/stop/by_code/1').status_code == 429
+    assert TestClient(app, client=('2001:db8:1:3::1', 1)).get('/stop/by_code/1').status_code == 200
+
+
+def test_client_ips_have_independent_budgets(monkeypatch):
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    app = make_app(_store())
+    a = TestClient(app, client=('1.2.3.4', 123))
+    b = TestClient(app, client=('5.6.7.8', 123))
+    assert a.get('/stop/by_code/1').status_code == 200
+    assert a.get('/stop/by_code/1').status_code == 429
+    assert b.get('/stop/by_code/1').status_code == 200
+    assert anonymous_limiter.take_summary()[1] == 1
+
+
+def test_budget_follows_forwarded_client_only_from_a_trusted_proxy(monkeypatch):
+    # What uvicorn.run(forwarded_allow_ips=...) wires in production: behind a trusted nginx
+    # each real client gets its own budget; an untrusted peer cannot pick its IP via the header.
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 1)
+    app = ProxyHeadersMiddleware(make_app(_store()), trusted_hosts='172.18.0.0/16')
+    nginx = TestClient(app, client=('172.18.0.5', 40000))
+    assert nginx.get('/stop/by_code/1', headers={'X-Forwarded-For': '1.2.3.4'}).status_code == 200
+    assert nginx.get('/stop/by_code/1', headers={'X-Forwarded-For': '1.2.3.4'}).status_code == 429
+    assert nginx.get('/stop/by_code/1', headers={'X-Forwarded-For': '5.6.7.8'}).status_code == 200
+    direct = TestClient(app, client=('9.9.9.9', 40000))
+    assert direct.get('/stop/by_code/1', headers={'X-Forwarded-For': '10.0.0.1'}).status_code == 200
+    assert direct.get('/stop/by_code/1', headers={'X-Forwarded-For': '10.0.0.2'}).status_code == 429
+
+
+def test_early_401_and_503_are_not_cacheable(store):
+    client = TestClient(make_app(store))
+    assert client.get('/stop/by_code/1').headers['cache-control'] == 'private, no-store'
+    store.fail_auth = True
+    r = client.get('/stop/by_code/1', headers={'Authorization': 'Bearer good'})
+    assert r.status_code == 503 and r.headers['cache-control'] == 'private, no-store'
+
+
+def test_pending_write_caps(monkeypatch, store):
+    from israel_transport_api.auth import store as store_mod
+    from israel_transport_api.auth.store import safe_record_usage
+    monkeypatch.setattr(store_mod, 'ANONYMOUS_PENDING_WRITES', 2)
+    monkeypatch.setattr(store_mod, 'MAX_PENDING_WRITES', 4)
+
+    async def scenario():
+        gate = blocked_store(store)
+        anon = {'api_key_id': 0, 'auth_via': 'anonymous'}
+        keyed = {'api_key_id': 1, 'auth_via': 'bearer'}
+        for _ in range(5):
+            safe_record_usage(store, anon, 'rest', 'GET /x')
+        assert len(pending_writes()) == 2
+        safe_record_usage(store, keyed, 'rest', 'GET /x')
+        safe_record_usage(store, keyed, 'rest', 'GET /x')
+        assert len(pending_writes()) == 4
+        safe_record_usage(store, keyed, 'rest', 'GET /x')
+        assert len(pending_writes()) == 4
+        gate.set()
+        await store_mod.drain_usage_writes()
+
+    import asyncio
+    asyncio.run(scenario())
+    assert store_mod.take_dropped_writes() == (1, 3)
+    assert store_mod.take_dropped_writes() == (0, 0)
+
+
+@pytest.mark.parametrize('limit,expected', [(0, False), (5, True)])
+def test_openapi_security_alternative(monkeypatch, limit, expected):
+    from israel_transport_api.main import app
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', limit)
+    app.openapi_schema = None
+    try:
+        assert ({} in app.openapi()['security']) is expected
+    finally:
+        app.openapi_schema = None
 
 
 def test_first_usable_credential_wins_over_unusable_earlier_one(store):

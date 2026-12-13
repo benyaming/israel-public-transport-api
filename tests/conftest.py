@@ -18,6 +18,7 @@ import time  # noqa: E402
 import pytest  # noqa: E402
 
 from israel_transport_api.auth import store as store_mod  # noqa: E402
+from israel_transport_api.auth.ratelimit import anonymous_limiter  # noqa: E402
 from israel_transport_api.config import env  # noqa: E402
 
 
@@ -30,10 +31,14 @@ def settle(timeout=3.0):
 
 @pytest.fixture(autouse=True)
 def _clean_pending_writes(monkeypatch):
-    monkeypatch.setattr(env, 'ALLOW_ANONYMOUS', False)
+    monkeypatch.setattr(env, 'ANONYMOUS_RATE_LIMIT', 0)
+    anonymous_limiter.reset()
+    store_mod.take_dropped_writes()
     store_mod._pending_writes.clear()
     yield
     store_mod._pending_writes.clear()
+    anonymous_limiter.reset()
+    store_mod.take_dropped_writes()
 
 
 class FakeStore:
@@ -57,8 +62,6 @@ class FakeStore:
     async def is_active(self, key_id):
         if self.fail_active:
             raise RuntimeError('db down')
-        if key_id == 0:
-            return env.ALLOW_ANONYMOUS
         return key_id not in self.revoked
 
     async def record_usage(self, key_id, channel, endpoint, client, auth_via, error):

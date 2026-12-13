@@ -13,7 +13,8 @@ from israel_transport_api import misc, mcp_server
 from israel_transport_api.auth import sql
 from israel_transport_api.auth.middleware import ApiKeyAuthMiddleware
 from israel_transport_api.auth.paths import normalize_root_path
-from israel_transport_api.auth.store import PgKeyStore, drain_usage_writes
+from israel_transport_api.auth.ratelimit import log_minute_summary
+from israel_transport_api.auth.store import PgKeyStore, drain_usage_writes, log_dropped_writes
 from israel_transport_api.__version__ import version
 from israel_transport_api.config import env
 from israel_transport_api.gtfs import init_gtfs_data, stops_router, routes_router
@@ -46,6 +47,8 @@ async def lifespan(_):
         mcp_server.set_auth_store(store)
 
         misc.scheduler.add_job(init_gtfs_data, args=(conn, True,), trigger=daily_trigger)
+        misc.scheduler.add_job(log_minute_summary, 'interval', seconds=60)
+        misc.scheduler.add_job(log_dropped_writes, 'interval', seconds=60)
         misc.scheduler.start()
 
         asyncio.create_task(init_gtfs_data(conn))
@@ -83,6 +86,8 @@ def custom_openapi():
         'ApiKeyHeader': {'type': 'apiKey', 'in': 'header', 'name': 'X-API-Key'},
     }
     schema['security'] = [{'BearerAuth': []}, {'ApiKeyHeader': []}]
+    if env.ANONYMOUS_RATE_LIMIT > 0:
+        schema['security'].append({})  # anonymous (rate limited) is a valid alternative
     app.openapi_schema = schema
     return schema
 
@@ -113,5 +118,8 @@ if __name__ == '__main__':
         port=8000,
         use_colors=True,
         log_level=logging.INFO,
-        log_config='../uvicorn_logger.json'
+        log_config='../uvicorn_logger.json',
+        # The rate limit keys on the client IP, which behind nginx is only right when nginx
+        # sends X-Forwarded-For and its address is trusted here.
+        forwarded_allow_ips=env.FORWARDED_ALLOW_IPS,
     )

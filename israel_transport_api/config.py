@@ -19,9 +19,15 @@ class Env(BaseSettings):
 
     WS_UPDATE_INTERVAL: int = 5
 
-    # Temporary rollout switch: when true, requests with no credential at all are served
-    # (counted as anonymous). Invalid or revoked keys are always rejected.
-    ALLOW_ANONYMOUS: bool = False
+    # Requests per rolling 60 s per client IP served without an API key (REST and MCP only;
+    # WebSocket always needs a key); 0 = no access without a key.
+    ANONYMOUS_RATE_LIMIT: int = Field(0, ge=0)
+
+    # Proxies whose X-Forwarded-For uvicorn trusts for the client IP (comma-separated
+    # IPs/CIDRs). Set to the reverse proxy's own address. Each trusted address can pick the
+    # client IP the rate limit keys on, so a CIDR only for a network where nothing but
+    # trusted proxies reaches this port, and never '*'.
+    FORWARDED_ALLOW_IPS: str = '127.0.0.1'
 
     # MCP DNS-rebinding protection. When MCP_ALLOWED_HOSTS is non-empty, the mounted
     # /mcp endpoint validates the Host header against this allow-list (supports
