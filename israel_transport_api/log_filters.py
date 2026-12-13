@@ -2,16 +2,19 @@ import logging
 import re
 from urllib.parse import unquote_plus
 
-# One query parameter: its name and its value, as they appear raw in a logged URL.
-_PARAM = re.compile(r'''(^|[?&])([^=&?\s"'#]+)=([^&\s"'#]*)''')
+# One query parameter as it appears raw in a logged URL. The value runs to the next '&'
+# or whitespace (a raw query string never holds a space), quotes included, so a key
+# wrapped in quotes or followed by the closing quote of a log line is masked whole.
+_PARAM = re.compile(r'(^|[?&])([^=&?\s]+)=([^&\s]*)')
+_LETTERS = re.compile(r'[^a-z]')
 REDACTED = '[REDACTED]'
 
 
 def _is_key_name(raw_name: str) -> bool:
-    # Decode before comparing, so `api%5Fkey` or `API_KEY` cannot slip a key past the
-    # filter even though only the literal name authenticates (the request then gets 401
-    # but its key is still valid).
-    return unquote_plus(raw_name).strip().lower() == 'api_key'
+    # Only the literal `api_key` authenticates, but a request spelling it any other way
+    # (`api%5Fkey`, `API_KEY`, `'api_key'`, `apiKey`) still carries a valid key and gets
+    # logged on its 401. Mask every spelling; over-masking a log line costs nothing.
+    return 'apikey' in _LETTERS.sub('', unquote_plus(raw_name).lower())
 
 
 def _redact(match: re.Match) -> str:
@@ -26,7 +29,7 @@ def _scrub(value):
 
 
 class RedactApiKey(logging.Filter):
-    """Replace the value of ``api_key`` query params (however spelled) in log messages."""
+    """Mask the value of any ``api_key``-like query param in log messages and their args."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = _scrub(record.msg)

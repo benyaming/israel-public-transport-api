@@ -36,8 +36,14 @@ def test_websocket_message_and_dict_args():
     ('API_KEY=ilt_secret', 'API_KEY=[REDACTED]'),
     ('x=1&api%5fkey=ilt_secret&y=2', 'x=1&api%5fkey=[REDACTED]&y=2'),
     ('api_key=ilt%2Bsecret', 'api_key=[REDACTED]'),
+    ("api_key='ilt_secret'", 'api_key=[REDACTED]'),
+    ('api_key="ilt_secret"', 'api_key=[REDACTED]'),
+    ("'api_key'=ilt_secret", "'api_key'=[REDACTED]"),
+    ('apiKey=ilt_secret', 'apiKey=[REDACTED]'),
+    ('api-key=ilt_secret', 'api-key=[REDACTED]'),
+    ('api_key[]=ilt_secret', 'api_key[]=[REDACTED]'),
 ])
-def test_encoded_or_cased_key_names_are_redacted(query, expected):
+def test_any_spelling_and_any_value_shape_is_redacted(query, expected):
     r = make('%s - "%s %s HTTP/%s" %d', ('1.2.3.4:5', 'GET', f'/mcp?{query}', '1.1', 401))
     RedactApiKey().filter(r)
     out = r.getMessage()
@@ -45,10 +51,16 @@ def test_encoded_or_cased_key_names_are_redacted(query, expected):
     assert f'/mcp?{expected} HTTP/1.1' in out
 
 
-def test_other_params_untouched():
-    r = make('%s', ('/stop/near?lat=32.1&lon=34.8&api_keys=x&my_api_key=y',))
+def test_quoted_key_in_websocket_line_is_redacted():
+    r = make("""('1.2.3.4', 5) - "WebSocket /siri/track_vehicle/1/2?api_key='ilt_secret'" 403""", None)
     RedactApiKey().filter(r)
-    assert r.getMessage() == '/stop/near?lat=32.1&lon=34.8&api_keys=x&my_api_key=y'
+    assert 'secret' not in r.getMessage()
+
+
+def test_other_params_untouched():
+    r = make('%s', ('/stop/near?lat=32.1&lon=34.8&radius=500',))
+    RedactApiKey().filter(r)
+    assert r.getMessage() == '/stop/near?lat=32.1&lon=34.8&radius=500'
 
 
 def test_logger_config_loads_through_dictconfig():
