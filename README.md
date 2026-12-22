@@ -4,29 +4,46 @@ Israel public transport API — stops, routes and real-time (SIRI) arrivals.
 
 ## Authentication
 
-By default every REST, MCP and WebSocket request needs an API key (the Swagger page at `/`
-and `/openapi.json` are public; see `ANONYMOUS_RATE_LIMIT` below for keyless access). To get
-a key, email [contact@benyamin.ginzburg.io](mailto:contact@benyamin.ginzburg.io). Send it as
-`Authorization: Bearer <KEY>` (or `X-API-Key: <KEY>`); clients that cannot set headers
-(browser WebSockets, the ChatGPT connector) may use `?api_key=<KEY>` instead. Keys are
-stored hashed. A REST/MCP request with an invalid or revoked key gets `401`, and so does one
-with no key unless keyless access is on. A WebSocket
-with a missing or invalid key is refused before the handshake completes (clients see an HTTP 403
-handshake failure, not a close code); a key revoked while a WebSocket is open closes it with code `1008`.
+### Public quota (no key)
+
+The hosted instance at `https://api.ginzburg.io/il_transport` can be used without a key: up to
+**30 requests per minute per client IP**, REST and MCP together. Start with it:
+
+```sh
+curl https://api.ginzburg.io/il_transport/siri/get_routes_for_stop/5200
+```
+
+- Above the limit requests get `429` with `Retry-After`; those refusals do not use up the quota.
+- Clients behind one shared IP (an office, a cloud provider's outgoing address) share the quota.
+  An IPv6 client is counted by its /64.
+- Every request counts, 404s and MCP protocol messages included: a fresh MCP session spends
+  about 4 requests (initialize, initialized, tools/list, the call) on its first tool call. The
+  Swagger page at `/` and `/openapi.json` are free.
+- The vehicle-tracking WebSocket always needs a key.
+
+### API key
+
+If the public quota is not enough, email
+[contact@benyamin.ginzburg.io](mailto:contact@benyamin.ginzburg.io) for a key. Requests with a
+valid key are not rate limited. Send it as `Authorization: Bearer <KEY>` (or `X-API-Key: <KEY>`);
+clients that cannot set headers (browser WebSockets, the ChatGPT connector) may use
+`?api_key=<KEY>` instead.
 
 ```sh
 curl -H "Authorization: Bearer <KEY>" https://api.ginzburg.io/il_transport/stop/by_code/5200
 ```
 
-Set `ANONYMOUS_RATE_LIMIT=N` to also serve REST and MCP requests that send no credential at
-all, up to N per rolling minute per client IP (an IPv6 client by its /64); above that they get
-`429` with `Retry-After`. Once 10,000 keyless clients are within the window, a new one gets `429`
-on its first request until idle ones age out.
-`0` (the default) means a key is required. Every keyless request to a protected HTTP path
-counts, including 404s and MCP protocol messages (the public docs paths don't): a fresh MCP session spends about 4 requests (initialize, initialized,
-tools/list, the call) on its first tool call. Clients behind one shared IP share the budget.
-The vehicle-tracking WebSocket always needs a key, invalid keys are still `401`, and keyed
-requests are never limited.
+A REST/MCP request with an invalid or revoked key gets `401`; it does not fall back to the public
+quota. A WebSocket with a missing or invalid key is refused before the handshake completes (clients
+see an HTTP 403 handshake failure, not a close code); a key revoked while a WebSocket is open closes
+it with code `1008`.
+
+### Keyless access on your own instance
+
+A self-hosted instance requires a key by default (`ANONYMOUS_RATE_LIMIT=0`). Set
+`ANONYMOUS_RATE_LIMIT=N` to also serve REST and MCP requests that send no credential at all, up to
+N per rolling minute per client IP, by the rules above. Once 10,000 keyless clients are within the
+window, a new one gets `429` on its first request until idle ones age out. Keys are stored hashed.
 
 Rate-limited (`429`) requests are not in `keys stats`; a WARNING line once a minute
 summarizes them (by channel and number of clients). If the usage DB stalls, a separate
@@ -93,6 +110,10 @@ nothing extra needs to be started — running the API serves the MCP endpoint to
 This is a **streamable-HTTP** server, so point clients at the `/mcp` URL —
 `https://api.ginzburg.io/il_transport/mcp` for the hosted instance (or `http://localhost:8000/mcp`
 when running locally). Below are configs for the most popular MCP clients.
+
+The configs send an API key. To use the hosted instance's [public quota](#public-quota-no-key)
+instead, leave the key out entirely (the header, the `?api_key=` parameter or
+`bearer_token_env_var`): a placeholder or empty key gets `401`.
 
 #### Claude Code
 
